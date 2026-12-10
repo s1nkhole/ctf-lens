@@ -16,3 +16,8 @@ def test_gitignore_has_no_bom_and_ignores_pycache():
     raw = (ROOT / '.gitignore').read_bytes()
     assert not raw.startswith(b'\xef\xbb\xbf')
     assert b'__pycache__/' in raw
+
+
+def test_changelog_has_an_entry_for_the_current_version():
+    first = next(line for line in (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8').splitlines() if line.startswith('## '))
+    assert first == f'## {__version__}'

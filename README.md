@@ -4,7 +4,7 @@
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Static analysis tool for CTF challenge files. Drop a file — it finds flags, unwraps layered encodings, carves embedded files, repairs tampered PNG headers, detects steganography, and triages Windows executables (packers, imports, overlay, IOCs). Pure Python, zero mandatory dependencies, never executes the file it analyses.
+Static analysis tool for CTF challenge files. Drop a file — it finds flags, unwraps layered encodings, carves embedded files, repairs tampered PNG headers, detects steganography, triages Windows and Linux executables (PE/ELF: packers, hardening, imports, overlay, IOCs) and reassembles network captures (HTTP objects, DNS exfiltration, credentials). Pure Python, zero mandatory dependencies, never executes the file it analyses.
 
 ```text
 $ ctf-lens examples/example_polyglot.png
@@ -104,14 +104,15 @@ Options for scripting and harder challenges:
 | `--depth N` | Longest decoding chain to try (`base64 → hex → rot13 → …`), default 4, `0` = off |
 | `--extract DIR` | Save carved embedded files, data after EOF and decoded binary layers into `DIR` |
 | `--wordlist FILE` | Extra passwords for encrypted ZIPs (a built-in CTF list is always tried first) |
-| `--iocs` | Print only indicators of compromise as `type<TAB>value` lines (domains, IPs, e-mails, registry keys, wallets, …) |
+| `--iocs` | Print only indicators of compromise as `type<TAB>value` lines (domains, IPs, e-mails, registry keys, wallets, …); `--iocs-format csv\|json` changes the format |
+| `--report FILE` | Write a Markdown report (flags, findings by severity, IOC table, PE/ELF/PCAP details) for a write-up or ticket |
 | `--json` | Full result as JSON on stdout |
 | `-q`, `--quiet` | Print only the flags found, one per line |
 | `--exit-code` | Exit with status `10` when a flag was found (otherwise `0`) |
 
 **Exit status:** `0` analysed (or no flag with `--exit-code`) · `10` flag found (only with `--exit-code`) · `1` error (missing file, bad option value) · `2` invalid command line.
 
-**`--json` result** (stable top-level keys): `file`, `size`, `type`, `category`, `md5`, `sha256`, `entropy`, `flags` (deduplicated flag strings), `findings` and `decoded` (lists of `{title, description, severity, data, technique, hint, offset}`), `extracted` (paths written by `--extract`), `iocs` (`{type: [values]}`), `details` (structured per-format data; for PEs `details.pe` has sections, imports, imphash, exports, overlay, …).
+**`--json` result** (stable top-level keys): `file`, `size`, `type`, `category`, `md5`, `sha256`, `entropy`, `flags` (deduplicated flag strings), `findings` and `decoded` (lists of `{title, description, severity, data, technique, hint, offset}`), `extracted` (paths written by `--extract`), `iocs` (`{type: [values]}`), `details` (structured per-format data: `details.pe` — sections, imports, delay imports, imphash, PDB, overlay; `details.elf` — hardening, segments, sections, imports; `details.pcap` — streams, HTTP transfers, DNS names, credentials).
 
 Progress messages and errors go to **stderr**, so stdout is always safe to pipe:
 
@@ -156,6 +157,29 @@ A normal program (the setuptools launchers used while testing) produces only `IN
 
 ---
 
+### Linux binary and capture examples
+
+Real output on a small `gcc` build that calls `gets`, `ptrace` and `system` (abridged):
+
+```text
+[INFO]   ELF PIE executable: x86-64, 64-bit little-endian
+         NX: enabled · PIE: enabled · RELRO: full · Stack canary: found · FORTIFY_SOURCE: no
+[MEDIUM] Unsafe libc functions imported (1)          gets
+[MEDIUM] Imports suggest: anti-debugging (ptrace) (T1622)
+```
+
+A synthetic capture with a gzip-compressed HTTP response, an FTP login and one DNS query:
+
+```text
+[HIGH]   🚩 Flag found!                    flag{http_gzip_body_flag}   (HTTP response #1 GET files.example.test/secret.txt)
+[HIGH]   Cleartext credentials (2)         HTTP Basic …: alice:secret · FTP …: admin:s3cret
+[MEDIUM] HTTP requests (1)
+[INFO]   PCAP: 13 packets, 2 TCP streams
+[INFO]   Network indicators from the capture (2 domains, 2 public IPs)
+```
+
+---
+
 ## How it works
 
 ```
@@ -187,8 +211,9 @@ Flags found by the analyzers are deduplicated through one registry (`registry.py
 | **Images** | EXIF metadata, PNG chunk tree with CRC verification, **tampered IHDR dimensions recovered via CRC**, data after IEND, tEXt/iTXt/zTXt/non-standard chunks, JPEG markers and comments, data after EOI. PNG/JPEG structure is parsed without Pillow, so deliberately corrupted files still get analysed |
 | **Audio** | WAV LSB on samples, non-standard RIFF chunks, MP3 ID3 tags, data after last frame |
 | **Archives** | ZIP (comment, file contents, encrypted entries cracked with built-in CTF passwords / `--wordlist`), GZIP, BZIP2 with decompression bomb protection |
-| **Executables** | ELF/PE strings and sections, Java CLASS, interesting keywords |
-| **Network** | PCAP/PCAPNG flag search, HTTP traffic detection, credential patterns |
+| **Executables** | Strings and interesting keywords for ELF/PE/Java CLASS/Mach-O; structural triage for PE and ELF below |
+| **ELF (Linux)** | ELF32/64, both byte orders, parsed without dependencies and cross-checked against `readelf`. checksec-style hardening (NX, PIE, RELRO, stack canary, FORTIFY), executable stack, W+X segments, entry point outside code, UPX and high-entropy code, data after the image, RPATH/RUNPATH, unsafe libc imports (`gets`, `strcpy`, …) and behaviour groups (ptrace, exec, networking). Works when section headers were removed (symbols are recovered through the program headers) |
+| **Network (PCAP)** | pcap (µs/ns, both byte orders) and pcapng; Ethernet/VLAN, Linux cooked, raw IP, loopback; IPv4 (with fragment reassembly) and IPv6. TCP streams are reassembled (out-of-order, retransmissions, overlaps, gaps). HTTP/1.x requests and responses (chunked, gzip) with file-type detection of downloaded objects, cleartext credentials (HTTP Basic/forms, FTP, POP3, IMAP), DNS queries/TXT records, DNS tunnelling detection with decoding of the labels, ICMP covert channels, flags in any stream or datagram. Downloaded files are saved with `--extract` |
 | **Windows executables** | PE32/PE32+ parsed without dependencies: sections with entropy and MD5, packer section names (UPX, ASPack, VMProtect, …), high-entropy code, W+X sections, entry point outside the code section, TLS callbacks, forged compile timestamps, overlay (with embedded-file detection), Authenticode presence, .NET detection, imports/exports, imphash. Import groups are mapped to MITRE ATT&CK ids (process injection/hollowing, service installation, downloaders, keylogging, …) as hints, not verdicts |
 | **Indicators (IOC)** | Domains, public IPv4, e-mails, registry keys (persistence keys called out), PDB paths, suspicious drop paths, Bitcoin addresses (Base58Check/Bech32 checksum verified), `.onion`, Telegram bot tokens, chat webhooks — from ASCII and UTF-16 strings. Common benign domains are filtered |
 | **PDF** | Flate streams are decompressed and searched (including text split by kerning operators), JavaScript, `/Launch`, `/OpenAction`, embedded files |
@@ -226,7 +251,11 @@ ctf_lens/
 ├── signatures.py      — structural validation of file signatures, embedded-file end estimation
 ├── carving.py         — embedded-file carving built on signatures.py
 ├── extract.py         — --extract: write carved files and decoded layers to disk
-├── pe.py              — defensive stdlib PE parser (sections, imports, exports, TLS, overlay)
+├── pe.py              — defensive stdlib PE parser (sections, imports, delay imports, exports, TLS, overlay, CodeView)
+├── elf.py             — defensive stdlib ELF parser (segments, sections, dynamic section, symbols)
+├── pcap.py            — pcap/pcapng parser, IPv4/IPv6, fragment reassembly, TCP stream reassembly
+├── netproto.py        — HTTP, DNS and cleartext-credential decoders
+├── report.py          — Markdown report (--report)
 ├── ioc.py             — indicator extraction with validators (checksums, TLD list, benign filter)
 ├── _lsb_common.py     — shared LSB math (used by image and audio independently)
 ├── core.py            — main analyze() orchestrator + general analysis
@@ -239,8 +268,10 @@ ctf_lens/
     ├── audio.py       — WAV, MP3, FLAC + audio LSB
     ├── archive.py     — ZIP, GZIP, BZIP2
     ├── text.py        — Caesar, Atbash, Vigenère, whitespace stego
-    ├── binary.py      — ELF, PE
-    ├── network.py     — PCAP
+    ├── binary.py      — strings + dispatch to the PE/ELF analyzers
+    ├── elf.py         — ELF triage
+    ├── pe.py          — PE triage
+    ├── network.py     — PCAP analysis
     └── pdf.py         — PDF
 
 tests/
@@ -252,7 +283,9 @@ tests/
 ├── test_examples.py                     — end-to-end checks against examples/
 ├── test_lsb.py, test_png.py, test_pdf.py, test_peel.py, test_xor.py,
 │   test_zip_crack.py, test_carving.py,
-│   test_pe.py, test_ioc.py              — one file per feature, incl. false-positive guards and fuzzing
+│   test_pe.py, test_ioc.py, test_elf.py,
+│   test_pcap.py, test_report.py,
+│   test_flag_search.py                  — one file per feature, incl. false-positive guards and fuzzing
 ├── test_cli.py                          — JSON / exit codes / --flag-format contract
 ├── test_project.py                      — version and .gitignore consistency
 └── test_flag_consistency_regressions.py — flag_is_clean() ROT13/Atbash edge cases
@@ -302,7 +335,9 @@ done
 - Encrypted ZIPs: only ZipCrypto is tested against passwords (stdlib limitation). AES-encrypted archives are reported with a `zip2john` hint. Other archive formats are not cracked.
 - Archives are not recursively unpacked — nested ZIPs are detected and reported, not opened. (Decoded layers and carved files can be saved with `--extract` and analysed again.)
 - PDF: Flate streams are inflated and searched; other filters (LZW, ASCII85, DCT) and encrypted PDFs are not decoded. For full PDF forensics use `pdf-parser.py` or `peepdf`.
-- PE: delay-load imports, resources, the Rich header and Authenticode validation are not parsed; ordinal imports from `ws2_32`/`oleaut32` are hashed as `ordN`, so the imphash can differ from other tools for those; API-group findings are hints (an imported API is not proof of behaviour). The parser was cross-checked against `objdump` on x86 and x64 binaries; ARM64 files parse but had no independent reference.
+- PE: resources, the Rich header and Authenticode validation are not parsed; delay-load imports and the CodeView record were verified on synthetic files only (no real PE with them was available); ordinal imports from `ws2_32`/`oleaut32` are hashed as `ordN`, so the imphash can differ from other tools for those; API-group findings are hints (an imported API is not proof of behaviour). The parser was cross-checked against `objdump` on x86 and x64 binaries; ARM64 files parse but had no independent reference.
+- ELF: parser verified against `readelf` on real x86-64 binaries and on synthetic 32/64-bit, little/big-endian files; other architectures parse but were not compared. Symbols are recovered without section headers by finding the next structure after `.dynsym`, which assumes a conventional table layout.
+- PCAP: HTTP/1.x only (no HTTP/2, QUIC or TLS decryption); TCP reassembly ignores SACK and timestamps and flags lost segments as gaps; IPv6 fragments are not reassembled; the parser stops at 500,000 packets. It was validated with synthetic captures (an RFC-style IPv4 header example anchors the layout) — no `tcpdump`/Wireshark reference was available when it was written, so compare surprising results with Wireshark.
 - IOC: IPv6, Ethereum and Monero addresses are not extracted; domains need a known TLD and a registrable label of 4+ characters (5+ under two-letter country TLDs) because random bytes otherwise produce `rx.ai`-style matches; packed executables can still yield an occasional spurious short domain.
 - Flags with an unknown prefix are reported as "flag-shaped strings" (MEDIUM); add `--flag-format` to promote them to real flags.
 - FLAC analysis is basic (metadata string scan). PICTURE metadata blocks are not parsed.
@@ -326,9 +361,10 @@ Adding an analyzer: write `analyze_<name>(data: bytes, result: AnalysisResult) -
 
 Planned, not yet implemented:
 
-- PE: resources, delay-load imports, Rich header, Authenticode validation; ELF/Mach-O triage
-- Faster flag search on huge single-line files (the current regex scan dominates run time there)
-- PCAP parsing: TCP stream reassembly, HTTP objects, DNS exfiltration
+- PE: resources, Rich header, Authenticode validation; Mach-O triage
+- PCAP: HTTP/2 and TLS metadata (SNI, JA3), SMB/SMTP object extraction
+- YARA integration (optional `yara-python`) and built-in rules for packers
+- Office/OLE macros, LNK and script deobfuscation
 - Recursive unpacking of nested archives and carved files
 - Static typing and linting in CI, fuzz tests for the parsers
 
