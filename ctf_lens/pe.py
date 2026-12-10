@@ -80,6 +80,8 @@ class PEInfo:
     sections:       list[Section]
     dirs:           list[tuple[int, int]]
     imports:        dict[str, list[str]] = field(default_factory=dict)
+    delay_imports:  dict[str, list[str]] = field(default_factory=dict)
+    pdb:            dict | None          = None      # CodeView: path, guid, age
     exports:        list[str]            = field(default_factory=list)
     tls_callbacks:  int                  = 0
     overlay_offset: int | None           = None
@@ -96,6 +98,10 @@ class PEInfo:
     @property
     def import_count(self) -> int:
         return sum(len(v) for v in self.imports.values())
+
+    @property
+    def delay_import_count(self) -> int:
+        return sum(len(v) for v in self.delay_imports.values())
 
     def section_for_rva(self, rva: int) -> Section | None:
         for s in self.sections:
@@ -182,7 +188,7 @@ def parse_pe(data: bytes) -> PEInfo | None:
         return None
 
     _read_sections(data, r, info, e_lfanew + 24 + optsize, nsec)
-    for step in (_read_imports, _read_exports, _read_tls):
+    for step in (_read_imports, _read_delay_imports, _read_exports, _read_tls, _read_debug):
         try:
             step(data, r, info)
         except (ValueError, struct.error) as e:
@@ -256,6 +262,68 @@ def _read_imports(data: bytes, r: _Reader, info: PEInfo) -> None:
                     funcs.append(r.cstr(hn + 2) if hn is not None else '?')
                 total += 1
         info.imports.setdefault(dll, []).extend(funcs)
+
+
+def _thunks(r: _Reader, info: PEInfo, table: int, to_rva) -> list[str]:
+    """Names (or '#ordinal') from an import-name table (INT) — shared by normal and delay imports."""
+    width, ord_flag = (8, 1 << 63) if info.is64 else (4, 1 << 31)
+    out: list[str] = []
+    for j in range(4096):
+        off = table + width * j
+        entry = r.u64(off) if info.is64 else r.u32(off)
+        if entry == 0:
+            break
+        if entry & ord_flag:
+            out.append(f'#{entry & 0xFFFF}')
+        else:
+            hn = _rva_to_off(info, to_rva(entry & 0x7FFFFFFF if not info.is64 else entry & 0x7FFFFFFFFFFFFFFF))
+            out.append(r.cstr(hn + 2) if hn is not None else '?')
+    return out
+
+
+def _read_delay_imports(data: bytes, r: _Reader, info: PEInfo) -> None:
+    """IMAGE_DELAYLOAD_DESCRIPTOR table: DLLs loaded on first call (common in malware that hides APIs)."""
+    if len(info.dirs) < 14 or not info.dirs[13][0]:
+        return
+    desc = _rva_to_off(info, info.dirs[13][0])
+    if desc is None:
+        raise ValueError('delay-import directory RVA is not inside any section')
+    for i in range(MAX_IMPORT_DLLS):
+        base = desc + 32 * i
+        if base + 32 > len(data):
+            break
+        attrs, name_rva, _mod, _iat, int_rva, _b, _u, _ts = struct.unpack_from('<8I', data, base)
+        if not name_rva:
+            break
+        # attrs bit 0: fields are RVAs. Old (VC6-era) images store virtual addresses instead.
+        to_rva = (lambda v: v) if attrs & 1 else (lambda v: v - info.image_base)
+        name_off = _rva_to_off(info, to_rva(name_rva))
+        table = _rva_to_off(info, to_rva(int_rva)) if int_rva else None
+        if name_off is None:
+            raise ValueError('delay-import DLL name is not inside any section')
+        funcs = _thunks(r, info, table, to_rva) if table is not None else []
+        info.delay_imports.setdefault(r.cstr(name_off), []).extend(funcs)
+
+
+def _read_debug(data: bytes, r: _Reader, info: PEInfo) -> None:
+    """CodeView (RSDS) record from the debug directory: PDB path, GUID and age."""
+    if len(info.dirs) < 7 or not info.dirs[6][0]:
+        return
+    table = _rva_to_off(info, info.dirs[6][0])
+    if table is None:
+        raise ValueError('debug directory RVA is not inside any section')
+    for i in range(min(info.dirs[6][1] // 28, 16)):
+        _ch, _ts, _maj, _min, dtype, size, _rva, raw = struct.unpack_from('<IIHHIIII', data, table + 28 * i)
+        if dtype != 2 or size < 24 or raw + 24 > len(data) or data[raw:raw + 4] != b'RSDS':
+            continue
+        d1, d2, d3 = struct.unpack_from('<IHH', data, raw + 4)
+        tail = data[raw + 12:raw + 20].hex().upper()
+        info.pdb = {
+            'path': r.cstr(raw + 24, min(size - 24, 512)),
+            'guid': f'{d1:08X}-{d2:04X}-{d3:04X}-{tail[:4]}-{tail[4:]}',
+            'age':  r.u32(raw + 20),
+        }
+        return
 
 
 def _read_exports(data: bytes, r: _Reader, info: PEInfo) -> None:

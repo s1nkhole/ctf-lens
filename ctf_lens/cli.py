@@ -7,6 +7,7 @@ CLI entry point for power users.
   ctf-lens file.png --json           — machine-readable result on stdout
   ctf-lens file.png -q --exit-code   — print flags only; exit status 10 when one is found
   ctf-lens sample.exe --iocs         — indicators only (type<TAB>value), e.g. for grep/sort -u
+  ctf-lens sample.exe --report r.md  — Markdown report for a write-up or ticket
   ctf-lens                           — interactive TUI
 
 Exit status: 0 = analysed (or no flag with --exit-code), 10 = flag found (--exit-code only),
@@ -15,8 +16,10 @@ Exit status: 0 = analysed (or no flag with --exit-code), 10 = flag found (--exit
 
 import os
 import sys
+import csv
 import json
 import argparse
+from pathlib import Path
 
 from .output import __version__, print_results, print_status
 from .core import analyze
@@ -53,13 +56,31 @@ def _build_parser() -> argparse.ArgumentParser:
                         help='Print only the flags found, one per line (pipe-friendly)')
     parser.add_argument('--iocs', action='store_true',
                         help='Print only indicators of compromise as "type<TAB>value" lines (domains, IPs, ...)')
+    parser.add_argument('--iocs-format', choices=('tsv', 'csv', 'json'), default='tsv',
+                        help='Format for --iocs output (default: tsv)')
+    parser.add_argument('--report', metavar='FILE',
+                        help='Write a Markdown report (flags, findings, IOCs, format details) to FILE')
     parser.add_argument('--exit-code', action='store_true',
                         help=f'Exit with status {EXIT_FLAG_FOUND} when a flag was found')
     parser.add_argument('--version', action='version',    version=f'ctf-lens {__version__}')
     return parser
 
 
+def _harden_streams() -> None:
+    """
+    A console that is not UTF-8 (Windows cp1252, LANG=C pipes) cannot encode the emoji and
+    ellipsis used in reports; printing them raised UnicodeEncodeError. Replace instead of crash.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if (stream.encoding or '').lower().replace('-', '').replace('_', '') != 'utf8':
+                stream.reconfigure(errors='replace')
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> None:
+    _harden_streams()
     parser = _build_parser()
     args   = parser.parse_args(argv)
 
@@ -99,12 +120,29 @@ def main(argv: list[str] | None = None) -> None:
         print_status(f'[red]Unexpected error: {e}[/red]')
         raise
 
+    if args.report:
+        from .report import render_markdown
+        try:
+            Path(args.report).write_text(render_markdown(result), encoding='utf-8')
+        except OSError as e:
+            print_status(f'[red]Error: cannot write report: {e}[/red]')
+            sys.exit(1)
+        if chatty:
+            print_status(f'[dim]Report written: {args.report}[/dim]')
+
     try:
         if args.json:
             print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
         elif args.iocs:
-            for kind, values in result.iocs.items():
-                for value in values:
+            rows = [(kind, value) for kind, values in result.iocs.items() for value in values]
+            if args.iocs_format == 'json':
+                print(json.dumps([{'type': k, 'value': v} for k, v in rows], indent=2, ensure_ascii=False))
+            elif args.iocs_format == 'csv':
+                writer = csv.writer(sys.stdout, lineterminator='\n')
+                writer.writerow(['type', 'value'])
+                writer.writerows(rows)
+            else:
+                for kind, value in rows:
                     print(f'{kind}\t{value}')
         elif args.quiet:
             for flag in result.flags():
