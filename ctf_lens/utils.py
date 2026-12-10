@@ -16,7 +16,7 @@ from typing import Optional
 from .signatures import validate as _validate_signature, DETECTION_VALIDATED
 from .config import (
     ALLOWED_BASE_PATH, MAGIC_SIGNATURES, MIN_STRING_LEN, MIN_STRING_LEN_EXEC,
-    RE_PRINTABLE_STRINGS, RE_PRINTABLE_STRINGS_EXEC, FLAG_PATTERNS,
+    RE_PRINTABLE_STRINGS, RE_PRINTABLE_STRINGS_EXEC, FLAG_PATTERNS, CTF_KNOWN_PREFIXES,
 )
 
 
@@ -168,8 +168,35 @@ def custom_flag_format(regex: str | None):
 
 # ── Flag detection ────────────────────────────────────────────────────────────
 
+_BUILTIN_PATTERNS = len(FLAG_PATTERNS)
+_PREFIX_BEFORE_BRACE = re.compile(rf'(?:{CTF_KNOWN_PREFIXES})\{{$', re.IGNORECASE)
+_MAX_PREFIX_LEN = max(len(p) for p in CTF_KNOWN_PREFIXES.split('|')) + 2
+_BRACE_SCAN_LIMIT = 5_000
+
+
+def _builtin_flag_in(s: str) -> bool:
+    """
+    Same answer as FLAG_PATTERNS[0].search(s) for the built-in pattern, without scanning every
+    character: a flag needs '{', so look only at the text just before each '{'.
+    (The regex scan costs ~0.5 s per MB on large text; this is O(number of braces).)
+    """
+    pos, seen = s.find('{'), 0
+    while pos != -1:
+        seen += 1
+        if seen > _BRACE_SCAN_LIMIT:
+            return bool(FLAG_PATTERNS[-1].search(s))            # brace-heavy (code/JSON): plain scan
+        if _PREFIX_BEFORE_BRACE.search(s[max(0, pos - _MAX_PREFIX_LEN):pos + 1]):
+            close = s.find('}', pos + 1)
+            if close > pos + 1:                                 # [^}]+ needs one char, then '}'
+                return True
+        pos = s.find('{', pos + 1)
+    return False
+
+
 def looks_like_flag(s: str) -> bool:
     """Return True if s matches any known CTF flag pattern."""
+    if len(FLAG_PATTERNS) == _BUILTIN_PATTERNS:                 # no --flag-format regex active
+        return len(s) < 4096 and bool(FLAG_PATTERNS[-1].search(s)) or (len(s) >= 4096 and _builtin_flag_in(s))
     for pattern in FLAG_PATTERNS:
         if pattern.search(s):
             return True

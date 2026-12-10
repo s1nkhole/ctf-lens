@@ -47,6 +47,29 @@ jobs:
       - name: Run test suite (image tests skip themselves when numpy/Pillow are missing)
         run: pytest -v
 
+  test-os:
+    name: Test (${{ matrix.os }}, informational)
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true          # shows whether Windows/macOS work; does not block merges
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with test dependencies
+        run: pip install -e ".[test]"
+
+      - name: Run test suite
+        run: pytest -v
+
   build:
     name: Build package
     runs-on: ubuntu-latest

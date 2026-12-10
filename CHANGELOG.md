@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.0
+
+**Added**
+- **ELF triage** (`ctf_lens/elf.py`, `analyzers/elf.py`): stdlib-only parser (ELF32/64, little/big endian). checksec-style hardening (NX, PIE, RELRO, canary, FORTIFY), executable stack, W+X segments, entry point checks, UPX and high-entropy code, data after the image (carved for `--extract`), RPATH/RUNPATH, unsafe libc imports and behaviour groups. Symbols are recovered even when the section header table was removed. `details.elf` in `--json`.
+- **PCAP analysis** (`ctf_lens/pcap.py`, `netproto.py`, `analyzers/network.py`): pcap and pcapng, Ethernet/VLAN/cooked/raw/loopback, IPv4 (with fragment reassembly) and IPv6, TCP stream reassembly, HTTP/1.x with chunked and gzip bodies, downloaded-file detection and extraction, cleartext credentials (HTTP Basic/forms, FTP, POP3, IMAP), DNS queries and TXT records, DNS tunnelling detection with label decoding, ICMP covert channels, flags in any stream, domains and public IPs merged into the IOC list. `details.pcap` in `--json`.
+- **PE**: delay-load imports (counted in behaviour groups, excluded from imphash) and the CodeView record (PDB path, GUID, age; account-name leak called out).
+- **Decoder chains**: UTF-16 step, so PowerShell `-EncodedCommand` (`base64 → utf16`) and wide strings are unwrapped.
+- **Reporting**: `--report FILE` writes a Markdown report; `--iocs-format csv|json`.
+
+**Fixed**
+- The CLI crashed with `UnicodeEncodeError` on consoles that cannot encode the emoji used in reports (Windows cp1252, ASCII pipes). Output is now written with replacement characters instead.
+- Flag search on large text without any `{` took seconds per MB (a 9 MB single-line file: 10.2 s → 3.9 s overall). The check now looks only at the text before each brace; a randomized test confirms it answers exactly like the regex.
+- The ELF check for the words "flag"/"ctf" fired HIGH on glibc strings such as `_dl_stack_flags`.
+
+**Changed**
+- ELF: `Suspicious ELF sections` (HIGH) is now only reported for a section named `flag`/`.ctf`; whole-word mentions in strings are a MEDIUM lead (`Strings mention 'flag' or 'ctf'`).
+- PCAP: the old byte-pattern hints (`HTTP traffic in PCAP`, `Possible credentials in traffic`) remain only as a fallback for captures that cannot be decoded into packets.
+- CI: an informational Windows/macOS job (`continue-on-error`) was added.
+
+**Verification**
+- ELF parser vs `readelf` on seven real `gcc` builds (PIE/non-PIE, RELRO levels, canary, `execstack`, static, stripped, shared object): segments, sections (names, offsets, sizes), needed libraries, imports and exports are identical. The synthetic ELF files used in tests are accepted by `readelf` in six layouts (32/64-bit, both byte orders).
+- PCAP: the IPv4 header layout is anchored by a published checksum example (`0xB861`); all five container variants reassemble to identical streams; parsers survive truncation and random corruption (fuzz tests); a 14 MB capture with 400 streams and 20,000 DNS queries analyses in about 5 s.
+- Not verified: delay-load imports and CodeView against real PE files (synthetic only); Windows and macOS runs; PCAP against Wireshark.
+
+**Known limitations**
+- See the ELF, PCAP, PE and IOC notes in the README.
+
 ## 0.5.0
 
 **Added**

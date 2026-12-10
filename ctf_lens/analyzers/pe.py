@@ -10,6 +10,7 @@ Entry point: analyze_pe(data, result)
 from __future__ import annotations
 
 import datetime as _dt
+import re
 
 from ..models import Finding, AnalysisResult
 from ..pe import (
@@ -104,6 +105,7 @@ def analyze_pe(data: bytes, result: AnalysisResult) -> None:
     _record_details(info, result)
     _layout_checks(info, result)
     _import_checks(info, result)
+    _debug_info(info, result)
     _overlay_checks(data, info, result)
 
     for w in info.warnings:
@@ -172,6 +174,8 @@ def _record_details(info: PEInfo, result: AnalysisResult) -> None:
             for s in info.sections
         ],
         'imports':      info.imports,
+        'delay_imports': info.delay_imports,
+        'pdb':          info.pdb,
         'imphash':      info.imphash(),
         'exports':      info.exports,
         'tls_callbacks': info.tls_callbacks,
@@ -278,7 +282,15 @@ def _import_checks(info: PEInfo, result: AnalysisResult) -> None:
             technique   = 'PE Imports',
         ))
 
-    present = {_canon(f) for fs in info.imports.values() for f in fs}
+    present = {_canon(f) for fs in (*info.imports.values(), *info.delay_imports.values()) for f in fs}
+    if info.delay_imports:
+        result.findings.append(Finding(
+            title       = f'Delay-load imports: {info.delay_import_count} functions from {len(info.delay_imports)} DLLs',
+            severity    = 'INFO',
+            description = 'Loaded on first call, not at start-up: absent from the normal import table, so tools that only read it miss them.',
+            data        = '\n'.join(f'{d}: {len(f)}' for d, f in list(info.delay_imports.items())[:8]),
+            technique   = 'PE Imports',
+        ))
     for title, attack, severity, minimum, required, apis in API_GROUPS:
         hit = sorted(present & apis)
         if len(hit) < minimum or (required and not (present & required)):
@@ -325,3 +337,25 @@ def _overlay_checks(data: bytes, info: PEInfo, result: AnalysisResult) -> None:
         technique   = 'PE Analysis',
         offset      = info.overlay_offset,
     ))
+
+
+_RE_USER_DIR = re.compile(r'[A-Za-z]:\\Users\\([^\\]+)\\', re.IGNORECASE)
+
+
+def _debug_info(info: PEInfo, result: AnalysisResult) -> None:
+    if not info.pdb:
+        return
+    path = info.pdb['path']
+    user = _RE_USER_DIR.search(path)
+    result.findings.append(Finding(
+        title       = f'Debug info: PDB path {path[:80]}',
+        severity    = 'INFO',
+        description = ('Build path recorded by the linker'
+                       + (f' — it leaks the account name {user.group(1)!r}' if user else '')
+                       + '. GUID + age identify the exact build on symbol servers.'),
+        data        = f"GUID {info.pdb['guid']}  age {info.pdb['age']}",
+        technique   = 'PE Analysis',
+    ))
+    known = result.iocs.setdefault('pdb_path', [])
+    if path not in known:
+        known.append(path)

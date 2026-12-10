@@ -416,7 +416,7 @@ def _analyze(
         sha256       = sha256,
         entropy      = entropy,
     )
-    result._options = {'deep': deep, 'wordlist': wordlist}
+    result._options = {'deep': deep, 'wordlist': wordlist, 'peel_depth': peel_depth}
 
     # Cache strings once — reused by all analyzers. UTF-16 strings are added so
     # wide-char flags (Windows binaries, .NET, some stego tools) are not invisible.

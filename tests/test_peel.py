@@ -84,3 +84,19 @@ def test_decoded_binary_layer_is_extracted(tmp_path):
     assert any(f.title == 'Decoded layer is a PNG file' for f in result.findings)
     layers = [p for p in result.extracted if 'layer' in p]
     assert layers and open(layers[0], 'rb').read() == png
+
+
+def test_powershell_encoded_command(tmp_path):
+    command = "Write-Output 'flag{powershell_encoded_flag}'"
+    encoded = _b64(command.encode('utf-16-le')).decode()
+    script = f'powershell -nop -w hidden -enc {encoded}\n'.encode()
+    result = _run(tmp_path, script)
+    assert 'flag{powershell_encoded_flag}' in result.flags()
+    assert any('base64 → utf16' in f.description for f in result.findings if f.title == '🚩 Flag found!')
+
+
+def test_utf16_big_endian_text_and_no_noise_on_binary(tmp_path):
+    assert 'flag{utf16_be_chain}' in _run(tmp_path, _b64('xx flag{utf16_be_chain}'.encode('utf-16-be'))).flags()
+    import random
+    noise = random.Random(8).randbytes(3000)
+    assert _run(tmp_path, _b64(noise)).flags() == []

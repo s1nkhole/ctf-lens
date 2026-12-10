@@ -129,6 +129,16 @@ def _via_text(fn: Callable[[str], str | None]) -> Callable[[bytes], bytes | None
     return run
 
 
+def t_utf16(b: bytes) -> bytes | None:
+    """UTF-16 text of ASCII characters (PowerShell -EncodedCommand is base64 of UTF-16LE)."""
+    if len(b) < 8 or len(b) % 2:
+        return None
+    for lo, hi in ((b[0::2], b[1::2]), (b[1::2], b[0::2])):          # LE, then BE
+        if hi.count(0) >= 0.9 * len(hi) and printable_ratio(lo) >= 0.85:
+            return lo
+    return None
+
+
 def t_zlib(b: bytes) -> bytes | None:
     if b[:2] not in _ZLIB_HEADERS:
         return None
@@ -177,6 +187,7 @@ TRANSFORMS: list[tuple[str, Callable[[bytes], bytes | None], bool]] = [
     ('url',      _via_text(decoders.try_decode_url_encoding),  False),
     ('html',     _via_text(decoders.try_decode_html_entities), False),
     ('morse',    _via_text(decoders.try_decode_morse),         False),
+    ('utf16',    t_utf16,    False),
     ('zlib',     t_zlib,     False),
     ('gzip',     t_gzip,     False),
     ('bzip2',    t_bz2,      False),
@@ -210,7 +221,7 @@ def _keep(out: bytes, text_only: bool) -> bool:
     if printable_ratio(out[:4096]) >= 0.85:
         return True
     ftype, _ = detect_filetype(out[:64]) if len(out) >= 16 else ('UNKNOWN', '')
-    return ftype in _FILE_TYPES or out[:2] in _ZLIB_HEADERS
+    return ftype in _FILE_TYPES or out[:2] in _ZLIB_HEADERS or t_utf16(out[:4096 - len(out[:4096]) % 2]) is not None
 
 
 def _roots(data: bytes, strings: list[str]) -> list[bytes]:
