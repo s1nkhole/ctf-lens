@@ -201,3 +201,52 @@ def test_details_in_json_output(tmp_path):
     pe = json.loads(r.stdout)['details']['pe']
     assert pe['format'] == 'PE32+' and pe['imports']['KERNEL32.dll'][0] == 'ExitProcess'
     assert len(pe['imphash']) == 32 and pe['sections'][0]['name'] == '.text' and pe['overlay']['size'] == 20
+
+
+# ── delay-load imports and CodeView ──────────────────────────────────────────
+
+DELAY = {'WININET.dll': ['InternetOpenA', 'InternetConnectA', 'HttpSendRequestA'], 'ADVAPI32.dll': ['CreateServiceA', 'StartServiceA']}
+
+
+def test_delay_imports_parsed_for_both_formats():
+    for is64 in (True, False):
+        pe = parse_pe(build_pe(is64=is64, delay_imports=DELAY))
+        assert pe.delay_imports == DELAY and pe.warnings == []
+        assert pe.import_count == 10 and pe.delay_import_count == 5
+
+
+def test_delay_imports_do_not_change_the_imphash():
+    plain = parse_pe(build_pe()).imphash()
+    assert parse_pe(build_pe(delay_imports=DELAY)).imphash() == plain
+
+
+def test_delay_imports_feed_behaviour_groups_and_are_reported(tmp_path):
+    result = _analyze(tmp_path, build_pe(delay_imports=DELAY))
+    titles = _titles(result)
+    assert 'Delay-load imports: 5 functions from 2 DLLs' in titles
+    assert any('HTTP client' in t for t in titles) and any('service installation' in t for t in titles)
+    assert result.details['pe']['delay_imports']['WININET.dll'][0] == 'InternetOpenA'
+
+
+def test_pdb_path_guid_age_and_account_name_leak(tmp_path):
+    path = r'C:\Users\alice\source\repos\Implant\Release\Implant.pdb'
+    pe = parse_pe(build_pe(pdb_path=path))
+    assert pe.pdb == {'path': path, 'guid': '12345678-9ABC-DEF0-0102-030405060708', 'age': 3}
+    result = _analyze(tmp_path, build_pe(pdb_path=path))
+    hit = next(f for f in result.findings if f.title.startswith('Debug info: PDB path'))
+    assert "'alice'" in hit.description and 'GUID 12345678-9ABC-DEF0-0102-030405060708' in hit.data
+    assert path in result.iocs['pdb_path'] and len(result.iocs['pdb_path']) == 1       # no duplicate from the strings pass
+
+
+def test_no_debug_directory_means_no_pdb_finding(tmp_path):
+    assert not any(t.startswith('Debug info') for t in _titles(_analyze(tmp_path, build_pe())))
+
+
+def test_damaged_delay_and_debug_tables_never_raise():
+    good = build_pe(delay_imports=DELAY, pdb_path=r'C:\x\y.pdb')
+    rng = random.Random(77)
+    for _ in range(300):
+        blob = bytearray(good)
+        for _ in range(rng.randint(1, 10)):
+            blob[rng.randrange(len(blob))] = rng.randrange(256)
+        parse_pe(bytes(blob))
