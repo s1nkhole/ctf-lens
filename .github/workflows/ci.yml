@@ -50,11 +50,11 @@ jobs:
   test-os:
     name: Test (${{ matrix.os }}, informational)
     runs-on: ${{ matrix.os }}
-    continue-on-error: true          # shows whether Windows/macOS work; does not block merges
+    continue-on-error: true          # shows whether Windows works; does not block merges (macOS is intentionally unsupported)
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
 
     steps:
       - uses: actions/checkout@v4

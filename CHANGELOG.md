@@ -17,12 +17,12 @@
 **Changed**
 - ELF: `Suspicious ELF sections` (HIGH) is now only reported for a section named `flag`/`.ctf`; whole-word mentions in strings are a MEDIUM lead (`Strings mention 'flag' or 'ctf'`).
 - PCAP: the old byte-pattern hints (`HTTP traffic in PCAP`, `Possible credentials in traffic`) remain only as a fallback for captures that cannot be decoded into packets.
-- CI: an informational Windows/macOS job (`continue-on-error`) was added.
+- CI: an informational Windows job (`continue-on-error`) was added. macOS is intentionally not supported and is not tested.
 
 **Verification**
 - ELF parser vs `readelf` on seven real `gcc` builds (PIE/non-PIE, RELRO levels, canary, `execstack`, static, stripped, shared object): segments, sections (names, offsets, sizes), needed libraries, imports and exports are identical. The synthetic ELF files used in tests are accepted by `readelf` in six layouts (32/64-bit, both byte orders).
 - PCAP: the IPv4 header layout is anchored by a published checksum example (`0xB861`); all five container variants reassemble to identical streams; parsers survive truncation and random corruption (fuzz tests); a 14 MB capture with 400 streams and 20,000 DNS queries analyses in about 5 s.
-- Not verified: delay-load imports and CodeView against real PE files (synthetic only); Windows and macOS runs; PCAP against Wireshark.
+- Not verified: delay-load imports and CodeView against real PE files (synthetic only); Windows runs; PCAP against Wireshark.
 
 **Known limitations**
 - See the ELF, PCAP, PE and IOC notes in the README.
