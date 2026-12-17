@@ -230,6 +230,10 @@ def _compile(tmp_path, *flags):
     r = subprocess.run(['gcc', '-w', *flags, str(src), '-o', str(out)], capture_output=True, text=True, env=C_LOCALE)
     if r.returncode != 0:
         pytest.skip(f'gcc could not build with {flags}: {r.stderr[:100]}')
+    # MinGW (Windows) appends '.exe' to the output name and builds PE files, not ELF: these tests do not apply there.
+    out = next((c for c in (out, out.with_name(out.name + '.exe')) if c.exists()), out)
+    if not out.exists() or out.read_bytes()[:4] != b'\x7fELF':
+        pytest.skip('this gcc does not produce ELF binaries (e.g. MinGW on Windows)')
     return out
 
 
