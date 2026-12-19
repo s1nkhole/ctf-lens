@@ -1,10 +1,29 @@
-# ctf-lens
+<h1 align="center">🔍 ctf-lens</h1>
 
-[![CI](https://github.com/s1nkhole/ctf-lens/actions/workflows/ci.yml/badge.svg)](https://github.com/s1nkhole/ctf-lens/actions/workflows/ci.yml)
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
+<p align="center"><b>Drop in a file. Get the flag — and the story of how it was hidden.</b></p>
 
-Static analysis tool for CTF challenge files. Drop a file — it finds flags, unwraps layered encodings, carves embedded files, repairs tampered PNG headers, detects steganography, triages Windows and Linux executables (PE/ELF: packers, hardening, imports, overlay, IOCs) and reassembles network captures (HTTP objects, DNS exfiltration, credentials). Pure Python, zero mandatory dependencies, never executes the file it analyses.
+<p align="center">
+  <a href="https://github.com/s1nkhole/ctf-lens/actions/workflows/ci.yml"><img src="https://github.com/s1nkhole/ctf-lens/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/s1nkhole/ctf-lens/releases/latest"><img src="https://img.shields.io/github/v/release/s1nkhole/ctf-lens" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/dependencies-0%20required-brightgreen" alt="Zero required dependencies">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-lightgrey" alt="Linux and Windows">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license">
+</p>
+
+<p align="center">
+  <a href="#try-it-in-60-seconds">Try it</a> ·
+  <a href="#challenge-cheat-sheet">Cheat sheet</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#what-it-detects">What it detects</a> ·
+  <a href="#trust-but-verify">Verification</a> ·
+  <a href="#platform-support">Platforms</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+---
+
+**ctf-lens** is a static analyzer for challenge files: images, archives, executables, packet captures, documents. It tries the tricks challenge authors actually use — appended data, pixel LSBs, tampered headers, stacked encodings, DNS exfiltration, packers — tells you which one worked and **where**, and is built to stay quiet when nothing is there. Pure Python, zero mandatory dependencies, and it never executes the file it analyses.
 
 ```text
 $ ctf-lens examples/example_polyglot.png
@@ -29,50 +48,114 @@ One file, two independent hiding techniques, both reported — with the exact of
 
 **Why it is useful**
 
-- **Quiet by design.** Embedded-file carving validates structure instead of matching bare magic bytes, so random or compressed data no longer produces phantom `EXE`/`GZIP` hits (covered by regression tests on random input).
-- **Finds what entropy tests miss.** LSB extraction is brute-forced across channels, bit planes, scan order and bit order, so a 30-byte message in a noisy channel is still found.
-- **Unwraps layers.** `rot13 → base64 → gzip` and similar chains are searched automatically and the winning chain is printed.
-- **Robust to damaged files.** PNG/JPEG structure is parsed without Pillow; a tampered IHDR is detected and the original dimensions are recovered from the CRC.
-- **Malware triage without a disassembler.** The PE parser (stdlib only, checked against `objdump` on real binaries) reports packer and layout anomalies, import behaviour mapped to ATT&CK ids, overlay payloads and imphash; an IOC extractor with checksum-validated wallets and benign-domain filtering keeps ordinary files quiet.
-- **Built for pipelines.** `--json`, `-q`, `--exit-code`, status on stderr, clean stdout.
+- **Quiet by design.** Carving validates structure instead of matching bare magic bytes, and IOC extraction validates checksums and filters benign domains, so random or compressed data produces almost no phantom findings (measured numbers below). False-positive fixes come with regression tests.
+- **Explains, not just finds.** Each finding carries a severity, the technique, the offset where one exists and a hint for reproducing it by hand. Anything that is only a lead (an imported API, a high-entropy section) says so.
+- **Survives damaged files.** PNG and JPEG structure is parsed without Pillow, and the PE, ELF and PCAP parsers are fuzzed with truncated and corrupted input; a tampered header is a finding, not a crash.
+- **Triage without a disassembler.** PE and ELF structure, hardening, packers, imports mapped to ATT&CK ids, overlay payloads, imphash, IOCs.
+- **Reads network captures.** TCP streams are reassembled; HTTP downloads, cleartext logins, DNS tunnelling and ICMP covert channels are decoded.
+- **Built for pipelines.** `--json`, `-q`, `--exit-code`, `--report`, status on stderr, clean stdout.
 
 ---
 
-## Quick start
+## Try it in 60 seconds
 
 ```bash
-pip install "ctf-lens[full] @ git+https://github.com/s1nkhole/ctf-lens.git"
-ctf-lens challenge.png
-ctf-lens challenge.bin --xor --extract out/    # + XOR attacks, save carved files
+git clone https://github.com/s1nkhole/ctf-lens.git && cd ctf-lens
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[full]"
+for f in examples/*; do printf '%-24s' "$(basename "$f")"; ctf-lens "$f" -q | paste -sd' ' -; done
 ```
+
+```text
+example_archive.zip     flag{zip_archive_hidden_flag_example}
+example_base64.txt      flag{base64_encoded_flag_example}
+example_chain.txt       flag{peeled_two_layers_example}
+example_hex.txt         flag{hex_encoded_flag_example}
+example_lsb.png         flag{lsb_steganography_example}
+example_polyglot.png    flag{appended_after_eof_example} flag{lsb_steganography_example}
+example_text.txt        flag{this_is_a_plaintext_flag_example}
+```
+
+Seven files, seven different tricks (the polyglot hides two flags). Now break something yourself.
+
+**Crop a PNG by lying about its height** — ctf-lens notices the CRC no longer matches and recovers the real size:
+
+```bash
+python - <<'EOF'
+import struct, pathlib
+data = bytearray(pathlib.Path("examples/example_lsb.png").read_bytes())
+data[20:24] = struct.pack(">I", 50)                 # claim the image is only 50 px tall
+pathlib.Path("/tmp/cropped.png").write_bytes(data)
+EOF
+ctf-lens /tmp/cropped.png
+```
+
+```text
+[HIGH] PNG IHDR CRC mismatch  (offset 0x8)
+  IHDR CRC does not match the stored size 200×50. The CRC is valid for 200×100 — the dimensions were tampered with (often to crop part of the image away).
+  💡 Patch IHDR to 200×100: width = bytes 16–19, height = bytes 20–23 (big-endian), then reopen the image.
+```
+
+**Hide a flag in DNS queries** (run from the repository root; the test helpers build the capture):
+
+```bash
+python - <<'EOF'
+import sys; sys.path.insert(0, "tests")
+from helpers import build_pcap, frame_udp, dns_query
+hexed = b"flag{dns_exfil_via_labels_and_more_data_here}".hex()
+labels = [hexed[i:i + 18] for i in range(0, len(hexed), 18)]
+frames = [frame_udp("10.0.0.5", "8.8.8.8", 5000 + i, 53, dns_query(f"{c}.x.exfil-domain.test", txid=i))
+          for i, c in enumerate(labels)]
+open("/tmp/exfil.pcap", "wb").write(build_pcap(frames))
+EOF
+ctf-lens /tmp/exfil.pcap
+```
+
+```text
+[HIGH]   🚩 Flag found!  flag{dns_exfil_via_labels_and_more_data_here}
+[MEDIUM] DNS tunnelling / exfiltration suspected: exfil-domain.test
+  5 distinct queries to one domain with long, high-entropy sub-domains (avg 20 chars, entropy 3.1). Data may be encoded in the labels.
+  💡 The labels were concatenated and run through the decoder chain (hex/base32/base64 …).
+```
+
+---
+
+## Challenge cheat sheet
+
+| The challenge hides it by… | ctf-lens reports |
+|---|---|
+| Appending bytes after the end of a PNG/JPEG | `Data after PNG IEND` with the offset; the bytes are saved with `--extract` |
+| Lying about a PNG's size to "crop" the picture | `PNG IHDR CRC mismatch` and the original width × height, recovered from the CRC |
+| Writing bits into pixel LSBs | Brute force over channels, bit planes (`--deep` adds plane 1), scan order and bit order; files hidden in LSBs too |
+| Stacking encodings, e.g. `rot13(base64(gzip(flag)))` | The decoding chain that works (`base64 → gzip`, …); `--depth` sets the maximum length |
+| PowerShell `-EncodedCommand` | The `base64 → utf16` chain |
+| XOR with a repeating key | Key recovery with `--xor`; a flag-prefix crib for short keys |
+| A lazily protected ZIP | Built-in CTF passwords (`infected`, `password`, …) and `--wordlist` |
+| Text inside a compressed PDF stream | Flate streams inflated, text split by kerning operators reassembled |
+| Packing an executable | UPX/VMProtect/… section names, high-entropy code, W+X sections, TLS callbacks (PE); UPX marker and high-entropy code (ELF) |
+| A pwn target | NX/PIE/RELRO/canary/FORTIFY table, `gets`/`strcpy` imports, executable stack; works even without section headers |
+| Network traffic | Flags in streams, HTTP downloads (saved with `--extract`), cleartext logins, DNS TXT and tunnelling, ICMP payloads |
+| An event-specific flag format | `--flag-format 'EVT\{[^}]+\}'`; unknown-prefix flags otherwise appear as "flag-shaped strings" |
 
 ---
 
 ## Installation
 
 ```bash
-# Clone
-git clone https://github.com/s1nkhole/ctf-lens.git
-cd ctf-lens
+# everything (recommended): coloured output + image steganography
+pip install "ctf-lens[full] @ git+https://github.com/s1nkhole/ctf-lens.git"
 
-# Install with optional dependencies (recommended)
+# standard library only
+pip install "ctf-lens @ git+https://github.com/s1nkhole/ctf-lens.git"
+
+# from a clone (development)
+git clone https://github.com/s1nkhole/ctf-lens.git && cd ctf-lens
 pip install -e ".[full]"
-
-# Or install only what you need
-pip install rich          # coloured terminal output
-pip install Pillow numpy  # image LSB steganography analysis
 ```
 
-**Python 3.10+ required. Zero mandatory dependencies — runs on stdlib alone.**
+Optional extras: `rich` (coloured terminal output) and `Pillow` + `numpy` (image LSB analysis). **Python 3.10+; zero mandatory dependencies.**
 
-### Backward compatibility
-
-The tool used to ship as a single `ctf_lens.py` monolith. It has since been refactored into a proper package (see [Project structure](#project-structure)), but the old invocation still works via a compatibility shim:
-
-```bash
-python ctf_lens.py challenge.png   # still works
-ctf-lens challenge.png             # new, after pip install
-```
+The tool used to be a single `ctf_lens.py` script. The old invocation still works through a compatibility shim: `python ctf_lens.py challenge.png`.
 
 ---
 
@@ -84,7 +167,7 @@ ctf-lens challenge.png             # new, after pip install
 ctf-lens
 ```
 
-Launches a keyboard-driven TUI (built with `rich`): ASCII banner, tool description, mode selection. Drag & drop a file into the terminal to set the path — no typing required.
+A keyboard-driven TUI (built with `rich`): ASCII banner, tool description, mode selection. Drag & drop a file into the terminal to set the path.
 
 ### Direct analysis
 
@@ -96,13 +179,11 @@ ctf-lens challenge.png --deep --xor
 ctf-lens --version
 ```
 
-Options for scripting and harder challenges:
-
 | Option | What it does |
 |---|---|
 | `--flag-format REGEX` | Treat your event's flags as real flags, e.g. `--flag-format 'EVT2026\{[^}]+\}'` |
 | `--depth N` | Longest decoding chain to try (`base64 → hex → rot13 → …`), default 4, `0` = off |
-| `--extract DIR` | Save carved embedded files, data after EOF and decoded binary layers into `DIR` |
+| `--extract DIR` | Save carved embedded files, data after EOF, HTTP downloads and decoded binary layers into `DIR` |
 | `--wordlist FILE` | Extra passwords for encrypted ZIPs (a built-in CTF list is always tried first) |
 | `--iocs` | Print only indicators of compromise as `type<TAB>value` lines (domains, IPs, e-mails, registry keys, wallets, …); `--iocs-format csv\|json` changes the format |
 | `--report FILE` | Write a Markdown report (flags, findings by severity, IOC table, PE/ELF/PCAP details) for a write-up or ticket |
@@ -139,9 +220,9 @@ for decoded in result.decoded:
 
 ---
 
-### Windows executable example
+## More output samples
 
-Abridged output for a synthetic UPX-style sample (built by `tests/helpers.py`, no real malware is shipped):
+**A synthetic UPX-style Windows executable** (built by `tests/helpers.py`; no real malware is shipped), abridged:
 
 ```text
 [HIGH]   Packer indicator: UPX
@@ -155,11 +236,7 @@ Abridged output for a synthetic UPX-style sample (built by `tests/helpers.py`, n
 
 A normal program (the setuptools launchers used while testing) produces only `INFO` lines.
 
----
-
-### Linux binary and capture examples
-
-Real output on a small `gcc` build that calls `gets`, `ptrace` and `system` (abridged):
+**A real `gcc` build that calls `gets`, `ptrace` and `system`**, abridged:
 
 ```text
 [INFO]   ELF PIE executable: x86-64, 64-bit little-endian
@@ -168,7 +245,7 @@ Real output on a small `gcc` build that calls `gets`, `ptrace` and `system` (abr
 [MEDIUM] Imports suggest: anti-debugging (ptrace) (T1622)
 ```
 
-A synthetic capture with a gzip-compressed HTTP response, an FTP login and one DNS query:
+**A synthetic capture** with a gzip-compressed HTTP response, an FTP login and one DNS query:
 
 ```text
 [HIGH]   🚩 Flag found!                    flag{http_gzip_body_flag}   (HTTP response #1 GET files.example.test/secret.txt)
@@ -182,20 +259,25 @@ A synthetic capture with a gzip-compressed HTTP response, an FTP login and one D
 
 ## How it works
 
-```
-file ─► type detection (validated signatures) ─► strings (ASCII + UTF-16)
-        │
-        ├─► general pass: entropy · flags · multi-layer decode (peel) · base64/hex/rot13 · carving · URLs
-        ├─► optional:     --xor  single-byte · repeating-key · flag-prefix crib
-        └─► by category:  image · audio · archive · text · executable · network · PDF
-                              │
-                              ▼
-        findings sorted by severity ─► console │ --json │ -q (flags only) │ --extract (files on disk)
+```mermaid
+flowchart LR
+    F[file] --> T["type detection<br/>validated signatures"]
+    T --> S["strings<br/>ASCII + UTF-16"]
+    S --> G["general pass<br/>entropy · flags · decode chains · carving · IOCs"]
+    G --> A["analyzer by category<br/>image · audio · archive · text · PE · ELF · PCAP · PDF"]
+    G -.->|"--xor"| X["XOR attacks<br/>single-byte · repeating-key · crib"]
+    A --> R["findings sorted by severity"]
+    X --> R
+    R --> O1[console]
+    R --> O2["--json"]
+    R --> O3["-q flags only"]
+    R --> O4["--extract files"]
+    R --> O5["--report .md"]
 ```
 
 Flags found by the analyzers are deduplicated through one registry (`registry.py`), so the same flag found via base64, LSB and a ZIP member is reported once, with the first source that found it; the `flags` list in the result merges any that were reported directly. Noisy raw-string matches are filtered by `flag_is_clean()`.
 
-**Safety.** The analysis is static: the package contains no `subprocess`, `eval`/`exec` or network calls, and decompression is capped (256 MB per stream, at most 20 ZIP members inspected, files above the size limit are read only partially). When you open suspicious samples, do it inside a VM anyway.
+**Safety.** The analysis is static: the package contains no `subprocess`, `eval`/`exec` or network code, and decompression is capped (256 MB per stream, at most 20 ZIP members inspected, files above the size limit are read only partially). When you open suspicious samples, do it inside a VM anyway.
 
 ---
 
@@ -203,25 +285,23 @@ Flags found by the analyzers are deduplicated through one registry (`registry.py
 
 | Category | Techniques |
 |---|---|
-| **Flags** | 28 CTF platform prefixes: `flag{}`, `HTB{}`, `picoCTF{}`, `THM{}`, `DUCTF{}`, `CSAW{}`, `DEFCON{}` and more, with a garbage-guard (`flag_is_clean`) to filter false positives out of noisy binary strings |
-| **Encodings** | Base64, Base32, Base85/Ascii85, Base58, Hex, ROT13, URL-encoding, HTML entities, binary code, Morse code |
+| **Flags** | 28 CTF platform prefixes: `flag{}`, `HTB{}`, `picoCTF{}`, `THM{}`, `DUCTF{}`, `CSAW{}`, `DEFCON{}` and more, with a garbage-guard (`flag_is_clean`) to filter false positives out of noisy binary strings; your own format via `--flag-format` |
+| **Encodings** | Base64, Base32, Base85/Ascii85, Base58, Hex, ROT13, URL-encoding, HTML entities, binary code, Morse code, UTF-16 |
 | **Decoding chains** | Multi-layer search up to `--depth` steps, e.g. `rot13 → base64 → gzip`; the winning chain is shown in the finding |
 | **Ciphers** | Caesar (ROT1–25), Atbash, Vigenère hint (Index of Coincidence), single-byte XOR, repeating-key XOR (key length via Hamming distance), known-plaintext XOR with flag prefixes |
 | **Steganography** | LSB brute-force over channel subsets (R/G/B/A, RGB, BGR, …) × bit planes × row/column order × bit order — finds short messages that entropy tests miss; hidden files inside LSB; whitespace stego |
 | **Images** | EXIF metadata, PNG chunk tree with CRC verification, **tampered IHDR dimensions recovered via CRC**, data after IEND, tEXt/iTXt/zTXt/non-standard chunks, JPEG markers and comments, data after EOI. PNG/JPEG structure is parsed without Pillow, so deliberately corrupted files still get analysed |
 | **Audio** | WAV LSB on samples, non-standard RIFF chunks, MP3 ID3 tags, data after last frame |
 | **Archives** | ZIP (comment, file contents, encrypted entries cracked with built-in CTF passwords / `--wordlist`), GZIP, BZIP2 with decompression bomb protection |
-| **Executables** | Strings and interesting keywords for ELF/PE/Java CLASS/Mach-O; structural triage for PE and ELF below |
-| **ELF (Linux)** | ELF32/64, both byte orders, parsed without dependencies and cross-checked against `readelf`. checksec-style hardening (NX, PIE, RELRO, stack canary, FORTIFY), executable stack, W+X segments, entry point outside code, UPX and high-entropy code, data after the image, RPATH/RUNPATH, unsafe libc imports (`gets`, `strcpy`, …) and behaviour groups (ptrace, exec, networking). Works when section headers were removed (symbols are recovered through the program headers) |
-| **Network (PCAP)** | pcap (µs/ns, both byte orders) and pcapng; Ethernet/VLAN, Linux cooked, raw IP, loopback; IPv4 (with fragment reassembly) and IPv6. TCP streams are reassembled (out-of-order, retransmissions, overlaps, gaps). HTTP/1.x requests and responses (chunked, gzip) with file-type detection of downloaded objects, cleartext credentials (HTTP Basic/forms, FTP, POP3, IMAP), DNS queries/TXT records, DNS tunnelling detection with decoding of the labels, ICMP covert channels, flags in any stream or datagram. Downloaded files are saved with `--extract` |
-| **Windows executables** | PE32/PE32+ parsed without dependencies: sections with entropy and MD5, packer section names (UPX, ASPack, VMProtect, …), high-entropy code, W+X sections, entry point outside the code section, TLS callbacks, forged compile timestamps, overlay (with embedded-file detection), Authenticode presence, .NET detection, imports/exports, imphash. Import groups are mapped to MITRE ATT&CK ids (process injection/hollowing, service installation, downloaders, keylogging, …) as hints, not verdicts |
-| **Indicators (IOC)** | Domains, public IPv4, e-mails, registry keys (persistence keys called out), PDB paths, suspicious drop paths, Bitcoin addresses (Base58Check/Bech32 checksum verified), `.onion`, Telegram bot tokens, chat webhooks — from ASCII and UTF-16 strings. Common benign domains are filtered |
 | **PDF** | Flate streams are decompressed and searched (including text split by kerning operators), JavaScript, `/Launch`, `/OpenAction`, embedded files |
+| **Windows executables** | PE32/PE32+ parsed without dependencies: sections with entropy and MD5, packer section names (UPX, ASPack, VMProtect, …), high-entropy code, W+X sections, entry point outside the code section, TLS callbacks, forged compile timestamps, overlay (with embedded-file detection), Authenticode presence, .NET detection, imports/exports/delay imports, imphash, CodeView PDB path. Import groups are mapped to MITRE ATT&CK ids (process injection/hollowing, service installation, downloaders, keylogging, …) as hints, not verdicts |
+| **ELF (Linux)** | ELF32/64, both byte orders, parsed without dependencies and cross-checked against `readelf`. checksec-style hardening (NX, PIE, RELRO, stack canary, FORTIFY), executable stack, W+X segments, entry point outside code, UPX and high-entropy code, data after the image, RPATH/RUNPATH, unsafe libc imports (`gets`, `strcpy`, …) and behaviour groups (ptrace, exec, networking). Works when section headers were removed (symbols are recovered through the program headers) |
+| **Network (PCAP)** | pcap (µs/ns, both byte orders) and pcapng; Ethernet/VLAN, Linux cooked, raw IP, loopback; IPv4 (with fragment reassembly) and IPv6. TCP streams are reassembled (out-of-order, retransmissions, overlaps, gaps). HTTP/1.x requests and responses (chunked, gzip) with file-type detection of downloaded objects, cleartext credentials (HTTP Basic/forms, FTP, POP3, IMAP), DNS queries/TXT records, DNS tunnelling detection with decoding of the labels, ICMP covert channels, flags in any stream or datagram |
+| **Indicators (IOC)** | Domains, public IPv4, e-mails, registry keys (persistence keys called out), PDB paths, suspicious drop paths, Bitcoin addresses (Base58Check/Bech32 checksum verified), `.onion`, Telegram bot tokens, chat webhooks — from ASCII and UTF-16 strings. Common benign domains are filtered |
+| **Other executables** | Strings and interesting keywords for Java CLASS and Mach-O |
 | **General** | Embedded file carving with structural validation (no false hits on random data), UTF-16 strings, Shannon entropy, URL extraction, flag-shaped strings with unknown prefixes |
 
----
-
-## Supported formats
+### Supported formats
 
 | Type | Formats |
 |---|---|
@@ -237,7 +317,80 @@ Flags found by the analyzers are deduplicated through one registry (`registry.py
 
 ---
 
-## Project structure
+## Platform support
+
+| Platform | Status |
+|---|---|
+| **Linux** | Supported. The whole suite runs in CI on Python 3.10–3.14, plus a run with no optional dependencies. |
+| **Windows** | Works: the suite passes in CI on `windows-latest` (Python 3.12, informational job; the `gcc`-based ELF tests skip themselves there). Output never crashes on a non-UTF-8 console — characters it cannot show are replaced. For proper emoji use Windows Terminal or `$env:PYTHONUTF8 = "1"`. |
+| **macOS** | Intentionally not supported and not tested. |
+
+---
+
+## Trust, but verify
+
+A triage tool is only useful if you can tell when to believe it. This is how each part was checked — and what was **not**:
+
+| Component | How it was checked |
+|---|---|
+| ELF parser | Compared with `readelf` on seven real `gcc` builds (PIE/non-PIE, RELRO levels, canary, `execstack`, static, stripped, shared object): segments, sections, needed libraries, imports and exports are identical. Synthetic test files are accepted by `readelf` in six layouts (32/64-bit, both byte orders). |
+| PE parser | Cross-checked with `objdump` on real x86 and x64 binaries: header fields, section table and per-DLL import lists identical. |
+| PCAP | The IPv4 header layout is anchored by a published checksum example; five container variants (pcap µs/ns, both byte orders, pcapng) reassemble to identical streams; truncated and corrupted captures never raise. |
+| IOC extraction | Bitcoin validators pass the published BIP173/BIP350 vectors. Domain matching was tuned on random data: unfiltered it fired on 60 of 60 random 2 MB files, with the shipped filters on 1 of 200. |
+| Flag search | The fast path gives exactly the answers of the plain regex on 20,000 random strings; on 8 MB of text without braces it takes well under a millisecond instead of about two seconds. |
+| Everything | Over 230 tests, including false-positive guards and fuzzing of the PE, ELF and PCAP parsers, on Python 3.10–3.14. |
+| **Not verified** | Real malware samples; PCAP against Wireshark; delay-load imports and CodeView against real PE files (synthetic only); imphash against other tools. If a result surprises you, compare it with the reference tool and open an issue. |
+
+---
+
+## Examples
+
+The `examples/` folder contains sample files demonstrating different hiding techniques:
+
+| File | Technique |
+|---|---|
+| `example_text.txt` | Flag directly in file |
+| `example_base64.txt` | Flag encoded as Base64 |
+| `example_hex.txt` | Flag encoded as hex |
+| `example_archive.zip` | Flag inside an archive |
+| `example_lsb.png` | Flag in LSB of channel R |
+| `example_polyglot.png` | Flag appended after PNG EOF marker (and an LSB flag in the pixels) |
+| `example_chain.txt` | Flag wrapped in two layers: Base64 of hex |
+
+---
+
+## FAQ
+
+**Does it run the file I give it?** No. The analysis is static (see [Safety](#how-it-works)). Open unknown samples in a VM anyway.
+
+**A flag was reported as `CTF{…}` but the real one is `MYCTF{…}`.** The built-in prefixes match as substrings. The finding carries a warning when a longer prefix is glued in front; pass `--flag-format 'MYCTF\{[^}]+\}'` to get the full flag.
+
+**It printed "flag-shaped strings" instead of a flag.** The prefix is not in the built-in list. Use `--flag-format` with your event's pattern.
+
+**Why do findings say "hint, not proof"?** An imported API or a high-entropy section is a lead for a human, not evidence of behaviour. `HIGH` is reserved for strong signals (a flag, a validated embedded file, a packer marker); everything else is a lead. Known limitations are listed below.
+
+---
+
+<details>
+<summary><b>Known limitations</b></summary>
+
+- XOR: single-byte, repeating-key (needs a few hundred bytes of readable plaintext for the statistics) and flag-prefix known-plaintext for short keys. RC4 and other stream ciphers are not supported.
+- LSB: tries the common layouts (channel subsets, bit planes 0–1 with `--deep`, row/column order, MSB/LSB-first). Exotic schemes — key-seeded pixel permutations, palette-index (GIF/PNG-P) embedding, steghide — are out of scope.
+- Encrypted ZIPs: only ZipCrypto is tested against passwords (stdlib limitation). AES-encrypted archives are reported with a `zip2john` hint. Other archive formats are not cracked.
+- Archives are not recursively unpacked — nested ZIPs are detected and reported, not opened. (Decoded layers and carved files can be saved with `--extract` and analysed again.)
+- PDF: Flate streams are inflated and searched; other filters (LZW, ASCII85, DCT) and encrypted PDFs are not decoded. For full PDF forensics use `pdf-parser.py` or `peepdf`.
+- PE: resources, the Rich header and Authenticode validation are not parsed; delay-load imports and the CodeView record were verified on synthetic files only (no real PE with them was available); ordinal imports from `ws2_32`/`oleaut32` are hashed as `ordN`, so the imphash can differ from other tools for those; API-group findings are hints (an imported API is not proof of behaviour). The parser was cross-checked against `objdump` on x86 and x64 binaries; ARM64 files parse but had no independent reference.
+- ELF: parser verified against `readelf` on real x86-64 binaries and on synthetic 32/64-bit, little/big-endian files; other architectures parse but were not compared. Symbols are recovered without section headers by finding the next structure after `.dynsym`, which assumes a conventional table layout.
+- PCAP: HTTP/1.x only (no HTTP/2, QUIC or TLS decryption); TCP reassembly ignores SACK and timestamps and flags lost segments as gaps; IPv6 fragments are not reassembled; the parser stops at 500,000 packets. It was validated with synthetic captures (an RFC-style IPv4 header example anchors the layout) — no `tcpdump`/Wireshark reference was available when it was written, so compare surprising results with Wireshark.
+- IOC: IPv6, Ethereum and Monero addresses are not extracted; domains need a known TLD and a registrable label of 4+ characters (5+ under two-letter country TLDs) because random bytes otherwise produce `rx.ai`-style matches; packed executables can still yield an occasional spurious short domain.
+- Flags with an unknown prefix are reported as "flag-shaped strings" (MEDIUM); add `--flag-format` to promote them to real flags.
+- FLAC analysis is basic (metadata string scan). PICTURE metadata blocks are not parsed.
+- `flag_is_clean()` is applied to noisy raw-string extraction (`core.py`, `audio.py`, `binary.py`, `text.py`, `network.py`, `pdf.py`) but not to structured-field extraction (`archive.py`, `image.py`, `lsb_image.py`), since those pull flags from discrete metadata fields rather than raw string soup.
+
+</details>
+
+<details>
+<summary><b>Project structure</b></summary>
 
 ```
 ctf_lens/
@@ -276,10 +429,8 @@ ctf_lens/
 
 tests/
 ├── conftest.py
-├── test_registry.py
-├── test_decoders.py
-├── test_utils.py
-├── helpers.py                           — builders for synthetic PNG / PE / PDF / ZipCrypto test files
+├── helpers.py                           — builders for synthetic PNG / PE / ELF / PDF / PCAP / ZipCrypto test files
+├── test_registry.py, test_decoders.py, test_utils.py
 ├── test_examples.py                     — end-to-end checks against examples/
 ├── test_lsb.py, test_png.py, test_pdf.py, test_peel.py, test_xor.py,
 │   test_zip_crack.py, test_carving.py,
@@ -291,57 +442,7 @@ tests/
 └── test_flag_consistency_regressions.py — flag_is_clean() ROT13/Atbash edge cases
 ```
 
----
-
-## Testing & CI
-
-```bash
-pip install -e ".[test]"
-pytest -v
-```
-
-Every push and pull request against `main` runs the full suite on Python 3.10–3.13, runs it again in a **stdlib-only** environment (no `rich`, `Pillow`, `numpy`) to keep the zero-dependency promise honest, then builds and validates the sdist/wheel with `twine check`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
-
----
-
-## Examples
-
-The `examples/` folder contains sample files demonstrating different hiding techniques:
-
-| File | Technique |
-|---|---|
-| `example_text.txt` | Flag directly in file |
-| `example_base64.txt` | Flag encoded as Base64 |
-| `example_hex.txt` | Flag encoded as hex |
-| `example_archive.zip` | Flag inside an archive |
-| `example_lsb.png` | Flag in LSB of channel R |
-| `example_polyglot.png` | Flag appended after PNG EOF marker |
-| `example_chain.txt` | Flag wrapped in two layers: Base64 of hex |
-
-Run against all examples:
-
-```bash
-for f in examples/*; do
-    echo "=== $f ==="; ctf-lens "$f"
-done
-```
-
----
-
-## Limitations
-
-- XOR: single-byte, repeating-key (needs a few hundred bytes of readable plaintext for the statistics) and flag-prefix known-plaintext for short keys. RC4 and other stream ciphers are not supported.
-- LSB: tries the common layouts (channel subsets, bit planes 0–1 with `--deep`, row/column order, MSB/LSB-first). Exotic schemes — key-seeded pixel permutations, palette-index (GIF/PNG-P) embedding, steghide — are out of scope.
-- Encrypted ZIPs: only ZipCrypto is tested against passwords (stdlib limitation). AES-encrypted archives are reported with a `zip2john` hint. Other archive formats are not cracked.
-- Archives are not recursively unpacked — nested ZIPs are detected and reported, not opened. (Decoded layers and carved files can be saved with `--extract` and analysed again.)
-- PDF: Flate streams are inflated and searched; other filters (LZW, ASCII85, DCT) and encrypted PDFs are not decoded. For full PDF forensics use `pdf-parser.py` or `peepdf`.
-- PE: resources, the Rich header and Authenticode validation are not parsed; delay-load imports and the CodeView record were verified on synthetic files only (no real PE with them was available); ordinal imports from `ws2_32`/`oleaut32` are hashed as `ordN`, so the imphash can differ from other tools for those; API-group findings are hints (an imported API is not proof of behaviour). The parser was cross-checked against `objdump` on x86 and x64 binaries; ARM64 files parse but had no independent reference.
-- ELF: parser verified against `readelf` on real x86-64 binaries and on synthetic 32/64-bit, little/big-endian files; other architectures parse but were not compared. Symbols are recovered without section headers by finding the next structure after `.dynsym`, which assumes a conventional table layout.
-- PCAP: HTTP/1.x only (no HTTP/2, QUIC or TLS decryption); TCP reassembly ignores SACK and timestamps and flags lost segments as gaps; IPv6 fragments are not reassembled; the parser stops at 500,000 packets. It was validated with synthetic captures (an RFC-style IPv4 header example anchors the layout) — no `tcpdump`/Wireshark reference was available when it was written, so compare surprising results with Wireshark.
-- IOC: IPv6, Ethereum and Monero addresses are not extracted; domains need a known TLD and a registrable label of 4+ characters (5+ under two-letter country TLDs) because random bytes otherwise produce `rx.ai`-style matches; packed executables can still yield an occasional spurious short domain.
-- Flags with an unknown prefix are reported as "flag-shaped strings" (MEDIUM); add `--flag-format` to promote them to real flags.
-- FLAC analysis is basic (metadata string scan). PICTURE metadata blocks are not parsed.
-- `flag_is_clean()` is applied to noisy raw-string extraction (`core.py`, `audio.py`, `binary.py`, `text.py`, `network.py`, `pdf.py`) but not to structured-field extraction (`archive.py`, `image.py`, `lsb_image.py`), since those pull flags from discrete metadata fields rather than raw string soup.
+</details>
 
 ---
 
@@ -353,38 +454,35 @@ pip install -e ".[test]"
 pytest -q
 ```
 
-Adding an analyzer: write `analyze_<name>(data: bytes, result: AnalysisResult) -> None` in `ctf_lens/analyzers/`, register it for a file category in the dispatcher inside `core.py`, report through `Finding(...)` and `register_flag(...)`. Test files are generated by `tests/helpers.py` at test time, so no binaries are committed; every false-positive fix should come with a test that fails without it.
+Adding an analyzer: write `analyze_<name>(data: bytes, result: AnalysisResult) -> None` in `ctf_lens/analyzers/`, register it for a file category in the dispatcher inside `core.py`, report through `Finding(...)` and `register_flag(...)`. Test files are generated by `tests/helpers.py` at test time, so no binaries are committed. Found a false positive or a missed trick? Open an issue — fixes come with a test that fails without them.
+
+### Testing & CI
+
+Every push and pull request against `main` runs the full suite on Python 3.10–3.14, runs it again in a **stdlib-only** environment (no `rich`, `Pillow`, `numpy`) to keep the zero-dependency promise honest, runs it on Windows as an informational job, then builds and validates the sdist/wheel with `twine check`. See [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ---
 
 ## Roadmap
 
-Planned, not yet implemented:
+**Shipped**
 
-- PE: resources, Rich header, Authenticode validation; Mach-O triage
-- PCAP: HTTP/2 and TLS metadata (SNI, JA3), SMB/SMTP object extraction
-- YARA integration (optional `yara-python`) and built-in rules for packers
-- Office/OLE macros, LNK and script deobfuscation
-- Recursive unpacking of nested archives and carved files
-- Static typing and linting in CI, fuzz tests for the parsers
+- **0.6.0** — ELF triage, PCAP analysis, PE delay imports and CodeView, UTF-16 decode step, `--report`, IOC export formats
+- **0.5.0** — PE triage, IOC extraction
+- **0.4.0** — structural carving, LSB brute force, decoding chains, PNG/PDF fixes, JSON CLI
+
+**Planned**
+
+- [ ] PE: resources, Rich header, Authenticode validation; Mach-O triage
+- [ ] PCAP: HTTP/2 and TLS metadata (SNI, JA3), SMB/SMTP object extraction
+- [ ] YARA integration (optional `yara-python`) and built-in rules for packers
+- [ ] Office/OLE macros, LNK and script deobfuscation
+- [ ] Recursive unpacking of nested archives and carved files
+- [ ] Static typing and linting in CI
 
 See [CHANGELOG.md](CHANGELOG.md) for what each release added.
 
 ---
 
-## Windows notes
-
-PowerShell uses cp1251 encoding by default, which may cause `UnicodeEncodeError` when piping output. Fix:
-
-```powershell
-$env:PYTHONUTF8 = "1"
-ctf-lens challenge.png
-```
-
-Or set it permanently in your PowerShell profile.
-
----
-
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).
